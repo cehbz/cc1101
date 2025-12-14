@@ -20,8 +20,8 @@ constexpr float kRfFrequencyMHz{433.92F};
 constexpr uint32_t kPulseLength{350};
 
 // Captured gate codes
-constexpr uint32_t kGateButton1{1138407552};
-constexpr uint32_t kGateButton2{1138398336};
+constexpr uint32_t kGateButtonOpen{1138407552};
+constexpr uint32_t kGateButtonClose{1138398336};
 constexpr uint8_t kGateBitLength{32};
 constexpr uint8_t kGateProtocol{1};
 
@@ -59,8 +59,8 @@ void setup() {
 
     Serial.println("Ready. Listening on 433.92 MHz...");
     Serial.printf("Gate codes stored: Button1=%lu, Button2=%lu\n",
-                  static_cast<unsigned long>(kGateButton1),
-                  static_cast<unsigned long>(kGateButton2));
+                  static_cast<unsigned long>(kGateButtonOpen),
+                  static_cast<unsigned long>(kGateButtonClose));
     Serial.flush();
 
     digitalWrite(kLedPin, HIGH);  // LED off after init
