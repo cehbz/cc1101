@@ -1,154 +1,88 @@
 #include <Arduino.h>
+#include <SPI.h>
 #include <ELECHOUSE_CC1101_SRC_DRV.h>
 #include <RCSwitch.h>
-#include <SPI.h>
 
-namespace {
+// CC1101 433MHz Transceiver
+// Receive and transmit capability
 
+constexpr uint8_t kLedPin{8};
 constexpr uint8_t kCsnPin{7};
 constexpr uint8_t kSckPin{4};
 constexpr uint8_t kMosiPin{6};
 constexpr uint8_t kMisoPin{5};
 constexpr uint8_t kGdo0Pin{3};
-constexpr uint8_t kGdo2Pin{2};  // wired but unused
 
 constexpr uint32_t kSerialBaud{115200};
-constexpr uint32_t kSerialWaitMs{4000};
-constexpr uint32_t kPostBootPauseMs{500};
-constexpr uint32_t kSerialPollDelayMs{10};
-constexpr uint32_t kWarnIntervalMs{1000};
+constexpr uint32_t kHeartbeatIntervalMs{1000};
+constexpr uint32_t kSerialInitIntervalMs{2000};
 constexpr float kRfFrequencyMHz{433.92F};
+constexpr uint32_t kPulseLength{350};
 
-class RadioReceiver {
-public:
-    void begin() {
-        waitForSerial();
-        Serial.println("\n--- Booting receiver ---");
+// Captured gate codes
+constexpr uint32_t kGateButton1{1138407552};
+constexpr uint32_t kGateButton2{1138398336};
+constexpr uint8_t kGateBitLength{32};
+constexpr uint8_t kGateProtocol{1};
 
-        initSpi();
-        cc1101_ok_ = probeCc1101Version();
-        if (!cc1101_ok_) {
-            Serial.println("CC1101 not detected; halting radio init.");
-    Serial.flush();
-            return;
-        }
-
-        cc1101_ok_ = initCc1101();
-        if (cc1101_ok_) {
-            initRcSwitch();
-            Serial.println("Setup complete; listening on 433.92 MHz...");
-        } else {
-            Serial.println("CC1101 init failed; radio disabled.");
-        }
-        Serial.flush();
-    }
-
-    void poll() {
-        if (!cc1101_ok_) {
-            const auto now = millis();
-            if (now - last_warn_ms_ >= kWarnIntervalMs) {
-                last_warn_ms_ = now;
-                Serial.println("CC1101 not detected; still waiting for hardware...");
-    Serial.flush();
-            }
-            return;
-        }
-
-        if (!switch_.available()) {
-            return;
-        }
-
-        const auto value = switch_.getReceivedValue();
-        const auto bits = switch_.getReceivedBitlength();
-        const auto proto = switch_.getReceivedProtocol();
-
-        Serial.print("Received: ");
-        Serial.print(value);
-        Serial.print(" / ");
-        Serial.print(bits);
-        Serial.print("bit / Protocol: ");
-        Serial.println(proto);
-
-        switch_.resetAvailable();
-    }
-
-private:
-    static void waitForSerial() {
-        Serial.begin(kSerialBaud);
-        const auto start = millis();
-        while (!Serial && (millis() - start) < kSerialWaitMs) {
-            delay(kSerialPollDelayMs);
-        }
-        delay(kPostBootPauseMs);
-        Serial.printf("Serial ready: %s (waited %lu ms)\n",
-                      Serial ? "yes" : "no",
-                      static_cast<unsigned long>(millis() - start));
-    }
-
-    static void initSpi()  {
-        Serial.println("Initializing SPI...");
-        pinMode(kCsnPin, OUTPUT);
-        digitalWrite(kCsnPin, HIGH);
-        SPI.begin(kSckPin, kMisoPin, kMosiPin, kCsnPin);
-        Serial.println("SPI initialized");
-    }
-
-    static bool probeCc1101Version() {
-        constexpr uint8_t kVersionReg = 0x31;
-        const uint8_t addr = kVersionReg | 0x80;  // single read
-
-        SPI.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
-        digitalWrite(kCsnPin, LOW);
-        SPI.transfer(addr);
-        const uint8_t version = SPI.transfer(0x00);
-        digitalWrite(kCsnPin, HIGH);
-        SPI.endTransaction();
-
-        Serial.printf("CC1101 VERSION read: 0x%02X\n", version);
-        const bool ok = version != 0x00 && version != 0xFF;
-        return ok;
-    }
-
-    static bool initCc1101()  {
-        Serial.println("Initializing CC1101...");
-#ifdef ELECHOUSE_CC1101_SETSPIPIN
-        ELECHOUSE_cc1101.setSpiPin(kSckPin, kMisoPin, kMosiPin, kCsnPin);
-        Serial.println("setSpiPin called");
-#endif
-        Serial.println("Calling CC1101 Init()...");
-        ELECHOUSE_cc1101.Init();
-        Serial.println("CC1101 Init() complete");
-
-        Serial.println("Setting frequency...");
-        ELECHOUSE_cc1101.setMHZ(kRfFrequencyMHz);
-        Serial.println("Frequency set");
-
-        Serial.println("Setting Rx mode...");
-        ELECHOUSE_cc1101.SetRx();
-        Serial.println("Rx mode set");
-
-        return true;
-    }
-
-    void initRcSwitch() {
-        Serial.println("Enabling RCSwitch receive...");
-        switch_.enableReceive(kGdo0Pin);
-        Serial.println("RCSwitch enabled");
-    }
-
-    bool cc1101_ok_{false};
-    uint32_t last_warn_ms_{0};
-    RCSwitch switch_;
-};
-
-RadioReceiver receiver{};
-
-}  // namespace
+RCSwitch mySwitch;
 
 void setup() {
-    receiver.begin();
+    pinMode(kLedPin, OUTPUT);
+    digitalWrite(kLedPin, LOW);  // LED on during init
+
+    Serial.begin(kSerialBaud);
+    delay(kSerialInitIntervalMs);
+
+    Serial.println();
+    Serial.println("=== CC1101 Transceiver ===");
+    Serial.flush();
+
+    // Initialize SPI
+    pinMode(kCsnPin, OUTPUT);
+    digitalWrite(kCsnPin, HIGH);
+    SPI.begin(kSckPin, kMisoPin, kMosiPin, kCsnPin);
+
+    // Initialize CC1101
+    ELECHOUSE_cc1101.setSpiPin(kSckPin, kMisoPin, kMosiPin, kCsnPin);
+    ELECHOUSE_cc1101.Init();
+    ELECHOUSE_cc1101.setMHZ(kRfFrequencyMHz);
+
+    // Configure RCSwitch for both RX and TX
+    mySwitch.enableReceive(kGdo0Pin);
+    mySwitch.enableTransmit(kGdo0Pin);
+    mySwitch.setProtocol(kGateProtocol);
+    mySwitch.setPulseLength(kPulseLength);  // Default for protocol 1
+
+    // Start in RX mode
+    ELECHOUSE_cc1101.SetRx();
+
+    Serial.println("Ready. Listening on 433.92 MHz...");
+    Serial.printf("Gate codes stored: Button1=%lu, Button2=%lu\n",
+                  static_cast<unsigned long>(kGateButton1),
+                  static_cast<unsigned long>(kGateButton2));
+    Serial.flush();
+
+    digitalWrite(kLedPin, HIGH);  // LED off after init
 }
 
 void loop() {
-    receiver.poll();
+    static uint32_t last_heartbeat = 0;
+    const auto now = millis();
+
+    // LED heartbeat (no serial output)
+    if (now - last_heartbeat >= kHeartbeatIntervalMs) {
+        last_heartbeat = now;
+        digitalWrite(kLedPin, digitalRead(kLedPin) == LOW ? HIGH : LOW);
+    }
+
+    // Log received codes
+    if (mySwitch.available()) {
+        Serial.printf("Received: %lu / %dbit / Protocol: %d\n",
+                      mySwitch.getReceivedValue(),
+                      mySwitch.getReceivedBitlength(),
+                      mySwitch.getReceivedProtocol());
+        Serial.flush();
+        mySwitch.resetAvailable();
+    }
 }
