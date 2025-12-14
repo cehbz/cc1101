@@ -3,67 +3,152 @@
 #include <RCSwitch.h>
 #include <SPI.h>
 
-RCSwitch mySwitch = RCSwitch();
+namespace {
 
-// CC1101 SPI Pin Definitions
-#define CC1101_CSN  7  // Chip Select (CSN) - GPIO7
-#define CC1101_SCK  4  // Serial Clock (SCK) - GPIO4
-#define CC1101_MOSI 6  // Master Out Slave In (MOSI) - GPIO6
-#define CC1101_MISO 5  // Master In Slave Out (MISO) - GPIO5
-#define CC1101_GDO0 3  // General Purpose Digital Output 0 - GPIO3 (for RCSwitch)
-#define CC1101_GDO2 2  // General Purpose Digital Output 2 - GPIO2 (wired but not used)
+constexpr uint8_t kCsnPin{7};
+constexpr uint8_t kSckPin{4};
+constexpr uint8_t kMosiPin{6};
+constexpr uint8_t kMisoPin{5};
+constexpr uint8_t kGdo0Pin{3};
+constexpr uint8_t kGdo2Pin{2};  // wired but unused
 
-// Constants
-#define SERIAL_BAUD 115200
-#define RF_FREQUENCY_MHZ 433.92
+constexpr uint32_t kSerialBaud{115200};
+constexpr uint32_t kSerialWaitMs{4000};
+constexpr uint32_t kPostBootPauseMs{500};
+constexpr uint32_t kSerialPollDelayMs{10};
+constexpr uint32_t kWarnIntervalMs{1000};
+constexpr float kRfFrequencyMHz{433.92F};
+
+class RadioReceiver {
+public:
+    void begin() {
+        waitForSerial();
+        Serial.println("\n--- Booting receiver ---");
+
+        initSpi();
+        cc1101_ok_ = probeCc1101Version();
+        if (!cc1101_ok_) {
+            Serial.println("CC1101 not detected; halting radio init.");
+    Serial.flush();
+            return;
+        }
+
+        cc1101_ok_ = initCc1101();
+        if (cc1101_ok_) {
+            initRcSwitch();
+            Serial.println("Setup complete; listening on 433.92 MHz...");
+        } else {
+            Serial.println("CC1101 init failed; radio disabled.");
+        }
+        Serial.flush();
+    }
+
+    void poll() {
+        if (!cc1101_ok_) {
+            const auto now = millis();
+            if (now - last_warn_ms_ >= kWarnIntervalMs) {
+                last_warn_ms_ = now;
+                Serial.println("CC1101 not detected; still waiting for hardware...");
+    Serial.flush();
+            }
+            return;
+        }
+
+        if (!switch_.available()) {
+            return;
+        }
+
+        const auto value = switch_.getReceivedValue();
+        const auto bits = switch_.getReceivedBitlength();
+        const auto proto = switch_.getReceivedProtocol();
+
+        Serial.print("Received: ");
+        Serial.print(value);
+        Serial.print(" / ");
+        Serial.print(bits);
+        Serial.print("bit / Protocol: ");
+        Serial.println(proto);
+
+        switch_.resetAvailable();
+    }
+
+private:
+    static void waitForSerial() {
+        Serial.begin(kSerialBaud);
+        const auto start = millis();
+        while (!Serial && (millis() - start) < kSerialWaitMs) {
+            delay(kSerialPollDelayMs);
+        }
+        delay(kPostBootPauseMs);
+        Serial.printf("Serial ready: %s (waited %lu ms)\n",
+                      Serial ? "yes" : "no",
+                      static_cast<unsigned long>(millis() - start));
+    }
+
+    static void initSpi()  {
+        Serial.println("Initializing SPI...");
+        pinMode(kCsnPin, OUTPUT);
+        digitalWrite(kCsnPin, HIGH);
+        SPI.begin(kSckPin, kMisoPin, kMosiPin, kCsnPin);
+        Serial.println("SPI initialized");
+    }
+
+    static bool probeCc1101Version() {
+        constexpr uint8_t kVersionReg = 0x31;
+        const uint8_t addr = kVersionReg | 0x80;  // single read
+
+        SPI.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
+        digitalWrite(kCsnPin, LOW);
+        SPI.transfer(addr);
+        const uint8_t version = SPI.transfer(0x00);
+        digitalWrite(kCsnPin, HIGH);
+        SPI.endTransaction();
+
+        Serial.printf("CC1101 VERSION read: 0x%02X\n", version);
+        const bool ok = version != 0x00 && version != 0xFF;
+        return ok;
+    }
+
+    static bool initCc1101()  {
+        Serial.println("Initializing CC1101...");
+#ifdef ELECHOUSE_CC1101_SETSPIPIN
+        ELECHOUSE_cc1101.setSpiPin(kSckPin, kMisoPin, kMosiPin, kCsnPin);
+        Serial.println("setSpiPin called");
+#endif
+        Serial.println("Calling CC1101 Init()...");
+        ELECHOUSE_cc1101.Init();
+        Serial.println("CC1101 Init() complete");
+
+        Serial.println("Setting frequency...");
+        ELECHOUSE_cc1101.setMHZ(kRfFrequencyMHz);
+        Serial.println("Frequency set");
+
+        Serial.println("Setting Rx mode...");
+        ELECHOUSE_cc1101.SetRx();
+        Serial.println("Rx mode set");
+
+        return true;
+    }
+
+    void initRcSwitch() {
+        Serial.println("Enabling RCSwitch receive...");
+        switch_.enableReceive(kGdo0Pin);
+        Serial.println("RCSwitch enabled");
+    }
+
+    bool cc1101_ok_{false};
+    uint32_t last_warn_ms_{0};
+    RCSwitch switch_;
+};
+
+RadioReceiver receiver{};
+
+}  // namespace
 
 void setup() {
-    Serial.begin(SERIAL_BAUD);
-    delay(1000);  // Give serial time to initialize
-    
-    Serial.println("Starting setup...");
-    
-    // Initialize SPI with custom pins for ESP32-C3
-    Serial.println("Initializing SPI...");
-    SPI.begin(CC1101_SCK, CC1101_MISO, CC1101_MOSI, CC1101_CSN);
-    Serial.println("SPI initialized");
-    
-    // Initialize CC1101 - library should use the SPI instance configured above
-    Serial.println("Initializing CC1101...");
-    #ifdef ELECHOUSE_CC1101_SETSPIPIN
-        ELECHOUSE_cc1101.setSpiPin(CC1101_SCK, CC1101_MISO, CC1101_MOSI, CC1101_CSN);
-        Serial.println("setSpiPin called");
-    #endif
-    
-    Serial.println("Calling CC1101 Init()...");
-    ELECHOUSE_cc1101.Init();
-    Serial.println("CC1101 Init() complete");
-    
-    Serial.println("Setting frequency...");
-    ELECHOUSE_cc1101.setMHZ(RF_FREQUENCY_MHZ);
-    Serial.println("Frequency set");
-    
-    Serial.println("Setting Rx mode...");
-    ELECHOUSE_cc1101.SetRx();
-    Serial.println("Rx mode set");
-    
-    Serial.println("Enabling RCSwitch receive...");
-    mySwitch.enableReceive(CC1101_GDO0);
-    Serial.println("RCSwitch enabled");
-    
-    Serial.println("Listening on 433.92 MHz...");
-    Serial.println("Setup complete!");
+    receiver.begin();
 }
 
 void loop() {
-    if (mySwitch.available()) {
-        Serial.print("Received: ");
-        Serial.print(mySwitch.getReceivedValue());
-        Serial.print(" / ");
-        Serial.print(mySwitch.getReceivedBitlength());
-        Serial.print("bit / Protocol: ");
-        Serial.println(mySwitch.getReceivedProtocol());
-        
-        mySwitch.resetAvailable();
-    }
+    receiver.poll();
 }

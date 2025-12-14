@@ -1,0 +1,20 @@
+CompileFlags:
+  Add:
+    - --target=riscv32-unknown-elf
+    - -march=rv32imc
+    - -mabi=ilp32
+    - -D__riscv__
+    - -D__riscv
+    - -D__riscv32__
+    - -Wno-unknown-attributes
+    - -Wno-unknown-warning-option
+    - -Wno-unused-command-line-argument
+  Remove:
+    - -fstrict-volatile-bitfields
+    - -fno-tree-switch-conversion
+Diagnostics:
+  UnusedIncludes: None
+  MissingIncludes: None
+  ClangTidy:
+    Add: [modernize-*, readability-*]
+    Remove: [modernize-use-trailing-return-type]
