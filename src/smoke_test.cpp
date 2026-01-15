@@ -1,4 +1,4 @@
-#if defined(RUN_SMOKE_TEST)
+#ifdef SMOKE_TEST_ENABLED
 #include <Arduino.h>
 #include "esp_system.h"
 
@@ -53,4 +53,4 @@ void loop() {
     ++counter;
     delay(1000);
 }
-#endif  // RUN_SMOKE_TEST
+#endif  // SMOKE_TEST_ENABLED
